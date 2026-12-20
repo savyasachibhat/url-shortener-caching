@@ -12,7 +12,7 @@ A URL shortener built with ASP.NET Core 10, SQL Server, and Redis. This is proje
 
 ## The benchmark (real numbers)
 
-Run with `dotnet run -- cache-benchmark 500` against a real SQL Server LocalDB and a real Redis (running in WSL for this test, no Docker needed — see "Running locally"). The question: look up the same short code repeatedly — once with no cache at all (every call hits the database directly), once through the real cache-aside path.
+Run with `dotnet run -- cache-benchmark 500` against a real SQL Server LocalDB and a real local Redis server (see "Running locally" — Memurai Developer on Windows, Redis via Docker, or Redis on Linux/macOS/WSL). The question: look up the same short code repeatedly — once with no cache at all (every call hits the database directly), once through the real cache-aside path.
 
 **Sequential, 500 lookups in a row:**
 
@@ -21,7 +21,7 @@ No cache:   500 DB queries, 133.8 ms total, 0.268 ms/lookup
 With cache: 1 DB query,     174.6 ms total, 0.349 ms/lookup  (499 hits, 1 miss)
 ```
 
-The honest surprise: **per-lookup, the cached version was not faster here.** The seeded table only has a handful of rows, SQL Server LocalDB keeps it entirely in memory, and a single indexed lookup on localhost is already about as fast as a database query can be. Redis adds its own round trip (here, over WSL's network bridge) plus JSON serialization, and on a query that was already sub-millisecond, that overhead shows up more than it saves. The query count still dropped from 500 to 1 — caching unquestionably reduced load on the database — but that's a different claim than "every single request got faster", and a results page that only showed the query-count win without mentioning this would be hiding something a real investigation would catch.
+The honest surprise: **per-lookup, the cached version was not faster here.** The seeded table only has a handful of rows, SQL Server LocalDB keeps it entirely in memory, and a single indexed lookup on localhost is already about as fast as a database query can be. Redis adds its own round trip plus JSON serialization, and on a query that was already sub-millisecond, that overhead shows up more than it saves. The query count still dropped from 500 to 1 — caching unquestionably reduced load on the database — but that's a different claim than "every single request got faster", and a results page that only showed the query-count win without mentioning this would be hiding something a real investigation would catch.
 
 **Concurrent, 200 requests at once (cache already warm — the realistic case for a popular link):**
 
@@ -41,15 +41,20 @@ dotnet run -- cache-benchmark 500
 
 ## Running locally
 
-You need the .NET 10 SDK, SQL Server LocalDB (no setup needed, same as earlier projects), and a running Redis. This project's Redis ran inside WSL for development:
+You need the .NET 10 SDK, SQL Server LocalDB (no setup needed, same as earlier projects), and a running Redis-compatible server on `localhost:6379`.
 
+**Option 1 — Memurai Developer (recommended native Windows install):**
 ```bash
-wsl --install -d Ubuntu          # one-time, if you don't already have a WSL distro
-wsl -d Ubuntu -- sudo apt-get install -y redis-server
-wsl -d Ubuntu -- sudo service redis-server start
+winget install --exact --id Memurai.MemuraiDeveloper
+```
+*(If the MSI installer reports `SFXCA: Failed to create temp directory`, run the installer from an Administrator prompt or right-click the `.msi`.)* Memurai runs as a Windows service on `localhost:6379`.
+
+**Option 2 — Docker:**
+```bash
+docker run -d --name redis -p 6379:6379 redis:7
 ```
 
-WSL2 forwards `localhost` automatically, so the app's default connection string (`localhost:6379`) reaches it from Windows with no extra configuration. If Redis isn't running, the app still starts (`abortConnect=false` in the connection string) — cache operations just fail individually and every lookup falls through to the database, which is the same "ready to connect, don't require it" approach used for SQL Server in earlier projects.
+If Redis isn't running, the app still starts (`abortConnect=false` in the connection string) — cache operations just fail individually and every lookup falls through to the database, which is the same "ready to connect, don't require it" approach used for SQL Server in earlier projects.
 
 ```bash
 cd src/UrlShortener.Api
@@ -76,6 +81,38 @@ dotnet test
 ```
 
 12 tests covering creation (including cache priming on create), duplicate codes, the full update/delete invalidation story, redirect behavior (valid, expired, unknown), and stats. These run against EF Core's InMemory database and `AddDistributedMemoryCache()` — a real implementation of the same cache interface Redis uses, with the same TTL and get/set/remove semantics, so no live Redis is needed to run the suite.
+
+## Tools, packages & software
+
+**Software & runtime**
+
+| Item | Version | Why it's used |
+|---|---|---|
+| .NET SDK / ASP.NET Core | `net10.0` | Builds and runs the API and cache benchmark command |
+| SQL Server LocalDB | Local dev | Stores short URLs, click stats, and expiry dates |
+| Memurai Developer (or Redis via Docker) | Redis-compatible / `redis:7` | Native Windows Redis-compatible server (`localhost:6379`) used as the distributed cache |
+| `dotnet-ef` (local tool) | `10.0.1` | Creates and applies database migrations for this repo only (see `dotnet-tools.json`) |
+
+**Backend packages**
+
+| Package | Version | Why it's used |
+|---|---|---|
+| `Microsoft.Extensions.Caching.StackExchangeRedis` | `10.0.1` | Connects ASP.NET Core's `IDistributedCache` interface directly to Redis |
+| `Microsoft.EntityFrameworkCore.SqlServer` | `10.0.1` | Connects Entity Framework Core to SQL Server |
+| `Microsoft.EntityFrameworkCore.Design` | `10.0.1` | Lets `dotnet-ef` generate migrations from our C# models |
+| `Swashbuckle.AspNetCore` | `11.0.1` | Serves Swagger UI to create links and inspect cache hits/misses |
+| `System.Security.Cryptography.Pkcs` | `9.0.23` | Explicit version pin for cryptographic support needed by SQL Server libraries |
+
+**Testing packages**
+
+| Package | Version | Why it's used |
+|---|---|---|
+| `xunit` | `2.9.3` | Runs unit and integration tests for caching, TTLs, and invalidation |
+| `xunit.runner.visualstudio` | `3.1.4` | Lets `dotnet test` and Visual Studio discover and run xUnit tests |
+| `Microsoft.NET.Test.Sdk` | `17.14.1` | Core test runner platform used by `dotnet test` |
+| `Microsoft.AspNetCore.Mvc.Testing` | `10.0.1` | Boots the real API in memory with `AddDistributedMemoryCache()` instead of live Redis |
+| `Microsoft.EntityFrameworkCore.InMemory` | `10.0.1` | Replaces SQL Server during tests so `dotnet test` needs no real database |
+| `coverlet.collector` | `6.0.4` | Collects code coverage data when running tests |
 
 ## Folder structure
 
